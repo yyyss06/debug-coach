@@ -44,7 +44,6 @@ CHINESE_PUNCT = {
 
 
 def check_and_report(c_file):
-
     result = subprocess.run(
         ["gcc", "-fsyntax-only", c_file],
         capture_output=True,
@@ -112,10 +111,10 @@ for lineno, line in enumerate(lines, 1):
         if cn in line:
             fixes.append((lineno, cn, en))
 
-
 print("=== 修改前检查 ===")
 check_and_report(c_file)
 
+did_fix = False
 
 if fixes:
     for lineno, cn, en in fixes:
@@ -132,10 +131,30 @@ if fixes:
 
         print("=== 修改后检查 ===")
         check_and_report(c_file)
-
-        undo = input("输入 u 撤销修改，直接回车保留：").strip().lower()
-        if undo == "u":
-            shutil.copyfile(c_file + ".bak", c_file)
-            print("已撤销，恢复为修改前版本")
+        did_fix = True
     else:
         print("未修改文件")
+
+while True:
+    hint = "手动修改保存后输入 r 重新检查；"
+    if did_fix:
+        hint += "输入 u 撤销（会覆盖你的手动修改）；"
+    hint += "直接回车退出："
+
+    choice = input(hint).strip().lower()
+
+    if choice == "":
+        print("已保留当前文件")
+        break
+
+    if choice == "r":
+        print("=== 重新检查 ===")
+        check_and_report(c_file)
+        continue
+
+    if choice == "u" and did_fix:
+        shutil.copyfile(c_file + ".bak", c_file)
+        print("已撤销，恢复为修改前版本")
+        break
+
+    print("无效选项，请重新输入")
