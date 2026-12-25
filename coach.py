@@ -2,7 +2,9 @@ import subprocess
 import sys
 import re
 import shutil
-
+import json
+import os
+from datetime import datetime
 # ---------- 规则表：gcc 关键词 -> 中文提示 ----------
 RULES = {
     "expected ',' or ';'": (
@@ -79,7 +81,33 @@ def check_and_report(c_file):
 
             print(f"    提示：{tip_type} —— {tip}")
             print(f"    原文：{msg}")
+    # ---------- 保存本次检查报告到 outputs/ ----------
+    os.makedirs("outputs", exist_ok=True)
 
+    report = {
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "file": c_file,
+        "returncode": result.returncode,
+        "errors": [
+            {
+                "file": f,
+                "line": line_no,
+                "column": col,
+                "level": level,
+                "message": msg,
+            }
+            for (f, line_no, col, level, msg) in errors
+        ],
+        "stderr": result.stderr,
+    }
+
+    filename = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".json"
+    path = os.path.join("outputs", filename)
+
+    with open(path, "w", encoding="utf-8") as fp:
+        json.dump(report, fp, ensure_ascii=False, indent=2)
+
+    print(f"报告已保存：{path}")
     return result
 
 
