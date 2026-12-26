@@ -4,7 +4,9 @@ import re
 import shutil
 import json
 import os
+import time
 from datetime import datetime
+
 # ---------- 规则表：gcc 关键词 -> 中文提示 ----------
 RULES = {
     "expected ',' or ';'": (
@@ -45,7 +47,16 @@ CHINESE_PUNCT = {
 }
 
 
+def lookup_tip(msg):
+    """根据 gcc 错误信息找中文类型和提示。"""
+    for key, (t, s) in RULES.items():
+        if key in msg:
+            return t, s
+    return "未收录的错误", "暂时没有对应的中文规则，请参考原文"
+
+
 def check_and_report(c_file):
+    """运行 gcc 检查、打印中文报告、保存 JSON，并返回 result。"""
     result = subprocess.run(
         ["gcc", "-fsyntax-only", c_file],
         capture_output=True,
@@ -71,39 +82,35 @@ def check_and_report(c_file):
         for i, (file, line_no, col, level, msg) in enumerate(errors, 1):
             print(f"\n[{i}] 位置：{file} 第 {line_no} 行，第 {col} 列")
             print(f"    级别：{level}")
-
-            tip_type = "未收录的错误"
-            tip = "暂时没有对应的中文规则，请参考原文"
-            for key, (t, s) in RULES.items():
-                if key in msg:
-                    tip_type, tip = t, s
-                    break
-
+            tip_type, tip = lookup_tip(msg)
             print(f"    提示：{tip_type} —— {tip}")
             print(f"    原文：{msg}")
-    # ---------- 保存本次检查报告到 outputs/ ----------
-    os.makedirs("outputs", exist_ok=True)
 
+    # 保存 JSON 报告
+    report_errors = []
+    for (err_file, line_no, col, level, msg) in errors:
+        tip_type, tip = lookup_tip(msg)
+        report_errors.append({
+            "file": err_file,
+            "line": line_no,
+            "column": col,
+            "level": level,
+            "message": msg,
+            "tip_type": tip_type,
+            "tip": tip,
+        })
+
+    os.makedirs("outputs", exist_ok=True)
     report = {
         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "file": c_file,
         "returncode": result.returncode,
-        "errors": [
-            {
-                "file": f,
-                "line": line_no,
-                "column": col,
-                "level": level,
-                "message": msg,
-            }
-            for (f, line_no, col, level, msg) in errors
-        ],
+        "errors": report_errors,
         "stderr": result.stderr,
     }
 
     filename = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".json"
     path = os.path.join("outputs", filename)
-
     with open(path, "w", encoding="utf-8") as fp:
         json.dump(report, fp, ensure_ascii=False, indent=2)
 
@@ -111,78 +118,106 @@ def check_and_report(c_file):
     return result
 
 
-if len(sys.argv) < 2:
-    print("用法：python coach.py <文件.c> [--undo]")
-    sys.exit(1)
-
-c_file = sys.argv[1]
-
-if len(sys.argv) >= 3 and sys.argv[2] == "--undo":
-    try:
-        shutil.copyfile(c_file + ".bak", c_file)
-    except FileNotFoundError:
-        print(f"没有找到备份文件：{c_file}.bak")
+def main():
+    if len(sys.argv) < 2:
+        print("用法：python coach.py <文件.c> [--undo] [--watch]")
         sys.exit(1)
-    print(f"已从备份恢复 {c_file}")
-    sys.exit(0)
 
-try:
-    with open(c_file, "r", encoding="utf-8") as f:
-        lines = f.readlines()
-except FileNotFoundError:
-    print(f"找不到文件：{c_file}")
-    sys.exit(1)
+    c_file = sys.argv[1]
 
-fixes = []
-for lineno, line in enumerate(lines, 1):
-    for cn, en in CHINESE_PUNCT.items():
-        if cn in line:
-            fixes.append((lineno, cn, en))
+    # --undo：从备份恢复
+    if len(sys.argv) >= 3 and sys.argv[2] == "--undo":
+        try:
+            shutil.copyfile(c_file + ".bak", c_file)
+        except FileNotFoundError:
+            print(f"没有找到备份文件：{c_file}.bak")
+            sys.exit(1)
+        print(f"已从备份恢复 {c_file}")
+        sys.exit(0)
 
-print("=== 修改前检查 ===")
-check_and_report(c_file)
+    # --watch：保存即自动检查
+    if len(sys.argv) >= 3 and sys.argv[2] == "--watch":
+        if not os.path.exists(c_file):
+            print(f"找不到文件：{c_file}")
+            sys.exit(1)
 
-did_fix = False
+        print(f"正在监视 {c_file}，保存文件后自动检查；按 Ctrl+C 退出")
+        last_mtime = 0
 
-if fixes:
-    for lineno, cn, en in fixes:
-        print(f"第 {lineno} 行发现中文标点 {cn}，可改为 {en}")
+        try:
+            while True:
+                mtime = os.path.getmtime(c_file)
+                if mtime != last_mtime:
+                    last_mtime = mtime
+                    print("\n=== 文件已变化，重新检查 ===")
+                    check_and_report(c_file)
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("\n已停止监视")
+        return
 
-    answer = input("是否应用这些修改？(y/n): ").strip().lower()
-    if answer == "y":
-        shutil.copyfile(c_file, c_file + ".bak")
+    # 读取源码，收集可自动修复的中文标点
+    try:
+        with open(c_file, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        print(f"找不到文件：{c_file}")
+        sys.exit(1)
+
+    fixes = []
+    for lineno, line in enumerate(lines, 1):
+        for cn, en in CHINESE_PUNCT.items():
+            if cn in line:
+                fixes.append((lineno, cn, en))
+
+    print("=== 修改前检查 ===")
+    check_and_report(c_file)
+
+    did_fix = False
+
+    if fixes:
         for lineno, cn, en in fixes:
-            lines[lineno - 1] = lines[lineno - 1].replace(cn, en)
-        with open(c_file, "w", encoding="utf-8") as f:
-            f.writelines(lines)
-        print(f"已修改 {c_file}，备份在 {c_file}.bak")
+            print(f"第 {lineno} 行发现中文标点 {cn}，可改为 {en}")
 
-        print("=== 修改后检查 ===")
-        check_and_report(c_file)
-        did_fix = True
-    else:
-        print("未修改文件")
+        answer = input("是否应用这些修改？(y/n): ").strip().lower()
+        if answer == "y":
+            shutil.copyfile(c_file, c_file + ".bak")
+            for lineno, cn, en in fixes:
+                lines[lineno - 1] = lines[lineno - 1].replace(cn, en)
+            with open(c_file, "w", encoding="utf-8") as f:
+                f.writelines(lines)
+            print(f"已修改 {c_file}，备份在 {c_file}.bak")
 
-while True:
-    hint = "手动修改保存后输入 r 重新检查；"
-    if did_fix:
-        hint += "输入 u 撤销（会覆盖你的手动修改）；"
-    hint += "直接回车退出："
+            print("=== 修改后检查 ===")
+            check_and_report(c_file)
+            did_fix = True
+        else:
+            print("未修改文件")
 
-    choice = input(hint).strip().lower()
+    while True:
+        hint = "手动修改保存后输入 r 重新检查；"
+        if did_fix:
+            hint += "输入 u 撤销（会覆盖你的手动修改）；"
+        hint += "直接回车退出："
 
-    if choice == "":
-        print("已保留当前文件")
-        break
+        choice = input(hint).strip().lower()
 
-    if choice == "r":
-        print("=== 重新检查 ===")
-        check_and_report(c_file)
-        continue
+        if choice == "":
+            print("已保留当前文件")
+            break
 
-    if choice == "u" and did_fix:
-        shutil.copyfile(c_file + ".bak", c_file)
-        print("已撤销，恢复为修改前版本")
-        break
+        if choice == "r":
+            print("=== 重新检查 ===")
+            check_and_report(c_file)
+            continue
 
-    print("无效选项，请重新输入")
+        if choice == "u" and did_fix:
+            shutil.copyfile(c_file + ".bak", c_file)
+            print("已撤销，恢复为修改前版本")
+            break
+
+        print("无效选项，请重新输入")
+
+
+if __name__ == "__main__":
+    main()
