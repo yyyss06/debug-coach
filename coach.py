@@ -57,14 +57,17 @@ def lookup_tip(msg):
 
 def check_and_report(c_file):
     """运行 gcc 检查、打印中文报告、保存 JSON，并返回 result。"""
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
     result = subprocess.run(
         ["gcc", "-fsyntax-only", c_file],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
+        creationflags=creationflags,
     )
-
+       #让.exe不再进行打开控制台的操作，避免了点开程序出现黑框的问题
     errors = []
     for text in result.stderr.splitlines():
         m = PATTERN.match(text)
