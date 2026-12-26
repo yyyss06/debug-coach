@@ -28,7 +28,7 @@ def main():
     root.geometry("500x320")
     root.configure(bg=BG)
     root.attributes("-topmost", True)
-    root.attributes("-alpha", 0.92)
+    root.attributes("-alpha", 0.85)
     root.overrideredirect(True)
 
     screen_w = root.winfo_screenwidth()
