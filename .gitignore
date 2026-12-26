@@ -3,3 +3,7 @@
 __pycache__/
 *.pyc
 outputs/
+build/
+dist/
+*.spec
+*.bak
